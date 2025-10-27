@@ -30,6 +30,11 @@ async def root():
 async def health_check():
     return {"status": "healthy"}
 
+from fastapi.responses import JSONResponse
+
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request, exc):
-    return {"error": str(exc.detail), "status_code": exc.status_code}
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": str(exc.detail), "status_code": exc.status_code}
+    )

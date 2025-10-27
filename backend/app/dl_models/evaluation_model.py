@@ -21,16 +21,18 @@ class EvaluationModel:
         # Load sentence transformer for semantic similarity
         self.sentence_model = SentenceTransformer('all-MiniLM-L6-v2')
     
-    def evaluate_answer(self, student_answer: str, model_answer: str, question: str, max_score: float) -> Dict:
+    def evaluate_answer(self, student_answer: str, model_answer: str, question: str, max_score: float,
+                       answer_key_context: str = None) -> Dict:
         """
         Evaluate student answer against model answer using Qwen 2.5-VL
+        Now supports contextual evaluation using full answer key context
         """
         try:
-            # Create evaluation prompt
+            # Create evaluation prompt with optional context
             prompt = self._create_evaluation_prompt(
-                question, student_answer, model_answer, max_score
+                question, student_answer, model_answer, max_score, answer_key_context
             )
-            
+
             # Call OpenRouter API
             response = openai.ChatCompletion.create(
                 model=self.model,
@@ -48,36 +50,45 @@ class EvaluationModel:
                 temperature=0.3,
                 max_tokens=1000
             )
-            
+
             evaluation_text = response.choices[0].message.content
-            
+
             # Parse the evaluation
             evaluation_result = self._parse_evaluation_response(evaluation_text)
-            
+
             # Calculate additional metrics
             semantic_similarity = self._calculate_semantic_similarity(
                 student_answer, model_answer
             )
-            
+
             keyword_match_score = self._calculate_keyword_match(
                 student_answer, model_answer
             )
-            
-            # Combine scores
+
+            # Calculate contextual similarity if context provided
+            contextual_similarity = 0.0
+            if answer_key_context:
+                contextual_similarity = self._calculate_contextual_similarity(
+                    student_answer, answer_key_context
+                )
+
+            # Combine scores with contextual information
             final_score = self._combine_scores(
                 evaluation_result.get('ai_suggested_score', 0),
                 semantic_similarity,
                 keyword_match_score,
+                contextual_similarity,
                 max_score
             )
-            
+
             evaluation_result['semantic_similarity'] = semantic_similarity
             evaluation_result['keyword_match_score'] = keyword_match_score
+            evaluation_result['contextual_similarity'] = contextual_similarity
             evaluation_result['final_score'] = final_score
             evaluation_result['max_score'] = max_score
-            
+
             return evaluation_result
-            
+
         except Exception as e:
             logger.error(f"Semantic evaluation failed: {str(e)}")
             return {
@@ -85,15 +96,25 @@ class EvaluationModel:
                 "reasoning": "Evaluation failed",
                 "semantic_similarity": 0,
                 "keyword_match_score": 0,
+                "contextual_similarity": 0,
                 "final_score": 0,
                 "max_score": max_score
             }
     
-    def _create_evaluation_prompt(self, question: str, student_answer: str, model_answer: str, max_score: float) -> str:
+    def _create_evaluation_prompt(self, question: str, student_answer: str, model_answer: str, max_score: float, answer_key_context: str = None) -> str:
         """
-        Create prompt for Qwen evaluation
+        Create prompt for Qwen evaluation with optional answer key context
         """
-        prompt = f"""
+        context_section = ""
+        if answer_key_context:
+            context_section = f"""
+
+        Full Answer Key Context (for reference):
+        {answer_key_context}
+
+        """
+
+        prompt = f"""{context_section}
         You are an expert teacher evaluating exam answers. Please evaluate the student's answer based on the following criteria:
 
         Question: {question}
@@ -114,6 +135,7 @@ class EvaluationModel:
 
         Scoring Guidelines:
         - Consider accuracy, completeness, and relevance
+        - Use the full context if provided to better understand the subject matter
         - Give partial credit for partially correct answers
         - Be fair but rigorous in evaluation
         """
@@ -175,23 +197,37 @@ class EvaluationModel:
         
         return keyword_match_score
     
-    def _combine_scores(self, ai_score: float, semantic_similarity: float, 
-                       keyword_match_score: float, max_score: float) -> float:
+    def _calculate_contextual_similarity(self, student_answer: str, context: str) -> float:
         """
-        Combine different scores into final score
+        Calculate similarity between student answer and full answer key context
         """
-        # Weighted combination
-        ai_weight = 0.6
-        semantic_weight = 0.25
-        keyword_weight = 0.15
-        
+        if not student_answer.strip() or not context.strip():
+            return 0.0
+
+        # Calculate semantic similarity with the full context
+        embeddings = self.sentence_model.encode([student_answer, context])
+        similarity = cosine_similarity([embeddings[0]], [embeddings[1]])[0][0]
+        return float(similarity)
+
+    def _combine_scores(self, ai_score: float, semantic_similarity: float,
+                       keyword_match_score: float, contextual_similarity: float, max_score: float) -> float:
+        """
+        Combine different scores into final score including contextual information
+        """
+        # Adjusted weights with contextual information
+        ai_weight = 0.5
+        semantic_weight = 0.2
+        keyword_weight = 0.1
+        contextual_weight = 0.2  # New weight for contextual similarity
+
         # Normalize AI score to 0-1 range first
         normalized_ai_score = ai_score / max_score if max_score > 0 else 0
-        
+
         final_score = (
             normalized_ai_score * ai_weight +
             semantic_similarity * semantic_weight +
-            keyword_match_score * keyword_weight
+            keyword_match_score * keyword_weight +
+            contextual_similarity * contextual_weight
         ) * max_score
-        
+
         return min(final_score, max_score)  # Cap at max score

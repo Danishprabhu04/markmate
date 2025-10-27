@@ -1,15 +1,26 @@
 from fastapi import APIRouter, UploadFile, File, HTTPException, Depends, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from app.models.mongodb import ExamPaperCollection, StudentAnswerCollection, ExamMetadataCollection, AnnotationCollection, AnswerValidation
+from app.models.mongodb import (
+    ExamPaperCollection, StudentAnswerCollection, ExamMetadataCollection,
+    AnnotationCollection, AnswerValidation, AnswerKeyCollection,
+    AnswerScriptCollection, DatasetCollection
+)
 from app.tasks.evaluation_tasks import process_exam_paper
+from app.tasks.answer_key_processing import process_answer_script
 from app.config import UPLOAD_FOLDER
-from app.schemas.exam import ExamUpload, OverrideData, ValidationResponse
+from app.schemas.exam import (
+    ExamUpload, OverrideData, ValidationResponse, AnswerKeyUpload,
+    AnswerScriptUpload, ProcessingRequest
+)
+from app.utils.auth import verify_token
+from app.utils.answer_key_processor import AnswerKeyProcessor
+from app.utils.fine_tuning_service import FineTuningService
+from app.tasks.answer_key_processing import process_answer_key
 import os
 import uuid
 from typing import Dict, Any, List
 from datetime import datetime
 from bson import ObjectId
-from app.utils.auth import verify_token
 
 router = APIRouter()
 security = HTTPBearer()
@@ -416,3 +427,314 @@ async def get_exam_statistics(
         "overall_average_score": overall_average,
         "question_statistics": question_stats
     }
+
+# =========================================
+# NEW: Answer Key Management Endpoints
+# =========================================
+
+@router.post("/answer-key/upload")
+async def upload_answer_key(
+    file: UploadFile = File(...),
+    metadata: AnswerKeyUpload = ...,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Upload answer key PDF containing questions and correct answers
+    """
+    # Validate file type
+    if not file.filename.lower().endswith('.pdf'):
+        raise HTTPException(status_code=400, detail="Only PDF files are allowed")
+
+    # Create upload directory if it doesn't exist
+    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+    # Generate unique filename
+    unique_filename = f"key_{uuid.uuid4()}_{file.filename}"
+    file_path = os.path.join(UPLOAD_FOLDER, unique_filename)
+
+    # Save file
+    with open(file_path, "wb") as buffer:
+        content = await file.read()
+        buffer.write(content)
+
+    # Create database record
+    answer_key_db = AnswerKeyCollection()
+    answer_key_metadata = {
+        "title": metadata.title,
+        "subject": metadata.subject,
+        "exam_type": metadata.exam_type,
+        "difficulty_level": metadata.difficulty_level
+    }
+    answer_key = answer_key_db.create_answer_key(
+        filename=unique_filename,
+        original_filename=file.filename,
+        uploaded_by=current_user["username"],
+        metadata=answer_key_metadata
+    )
+
+    return {
+        "answer_key_id": answer_key["_id"],
+        "filename": answer_key["filename"],
+        "status": answer_key["status"],
+        "metadata": answer_key["metadata"]
+    }
+
+@router.post("/answer-key/process/{answer_key_id}")
+async def process_answer_key(
+    answer_key_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Process uploaded answer key PDF to extract questions and answers
+    """
+    answer_key_db = AnswerKeyCollection()
+    answer_key = answer_key_db.get_answer_key(answer_key_id)
+
+    if not answer_key:
+        raise HTTPException(status_code=404, detail="Answer key not found")
+
+    if answer_key["status"] != "uploaded":
+        raise HTTPException(status_code=400, detail="Answer key is not in uploaded status")
+
+    # Update status to processing
+    answer_key_db.update_answer_key_status(answer_key_id, "processing")
+
+    # Start background processing
+    file_path = os.path.join(UPLOAD_FOLDER, answer_key["filename"])
+    task = process_answer_key.delay(file_path, answer_key_id)
+
+    return {
+        "answer_key_id": answer_key_id,
+        "task_id": task.id,
+        "status": "processing started"
+    }
+
+@router.get("/answer-key/{answer_key_id}")
+async def get_answer_key_details(
+    answer_key_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Get answer key details and extracted questions
+    """
+    answer_key_db = AnswerKeyCollection()
+    answer_key = answer_key_db.get_answer_key(answer_key_id)
+
+    if not answer_key:
+        raise HTTPException(status_code=404, detail="Answer key not found")
+
+    return answer_key
+
+# =========================================
+# NEW: Answer Script Management Endpoints
+# =========================================
+
+@router.post("/answer-script/upload")
+async def upload_answer_script(
+    file: UploadFile = File(...),
+    script_data: AnswerScriptUpload = ...,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Upload answer script PDF for evaluation against answer key
+    """
+    # Validate file type
+    if not file.filename.lower().endswith('.pdf'):
+        raise HTTPException(status_code=400, detail="Only PDF files are allowed")
+
+    # Verify answer key exists and is processed
+    answer_key_db = AnswerKeyCollection()
+    answer_key = answer_key_db.get_answer_key(script_data.answer_key_id)
+    if not answer_key:
+        raise HTTPException(status_code=404, detail="Answer key not found")
+    if answer_key["status"] != "processed":
+        raise HTTPException(status_code=400, detail="Answer key must be processed first")
+
+    # Create upload directory if it doesn't exist
+    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+    # Generate unique filename
+    unique_filename = f"script_{uuid.uuid4()}_{file.filename}"
+    file_path = os.path.join(UPLOAD_FOLDER, unique_filename)
+
+    # Save file
+    with open(file_path, "wb") as buffer:
+        content = await file.read()
+        buffer.write(content)
+
+    # Create database record
+    answer_script_db = AnswerScriptCollection()
+    student_info = {}
+    if script_data.student_id:
+        student_info["student_id"] = script_data.student_id
+    if script_data.student_name:
+        student_info["student_name"] = script_data.student_name
+
+    answer_script = answer_script_db.create_answer_script(
+        filename=unique_filename,
+        original_filename=file.filename,
+        uploaded_by=current_user["username"],
+        answer_key_id=script_data.answer_key_id,
+        student_info=student_info
+    )
+
+    return {
+        "script_id": answer_script["_id"],
+        "filename": answer_script["filename"],
+        "answer_key_id": answer_script["answer_key_id"],
+        "status": answer_script["status"],
+        "student_info": answer_script["student_info"]
+    }
+
+@router.post("/answer-script/process")
+async def process_answer_script(
+    request: ProcessingRequest,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Start processing an answer script against its answer key
+    """
+    answer_script_db = AnswerScriptCollection()
+    answer_key_db = AnswerKeyCollection()
+
+    # Get script details
+    script = answer_script_db.get_answer_script(request.answer_script_id)
+    if not script:
+        raise HTTPException(status_code=404, detail="Answer script not found")
+
+    # Verify answer key is ready
+    answer_key = answer_key_db.get_answer_key(script["answer_key_id"])
+    if not answer_key or answer_key["status"] != "processed":
+        raise HTTPException(status_code=400, detail="Answer key is not properly processed")
+
+    if script["status"] != "uploaded":
+        raise HTTPException(status_code=400, detail="Answer script is not in uploaded status")
+
+    # Update status to processing
+    answer_script_db.update_answer_script_status(request.answer_script_id, "processing")
+
+    # Start background processing
+    script_path = os.path.join(UPLOAD_FOLDER, script["filename"])
+    task = process_answer_script.delay(script_path, request.answer_script_id, script["answer_key_id"], current_user["username"])
+
+    return {
+        "script_id": request.answer_script_id,
+        "task_id": task.id,
+        "status": "processing started"
+    }
+
+@router.get("/answer-script/{script_id}")
+async def get_answer_script_results(
+    script_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Get processing results for an answer script
+    """
+    answer_script_db = AnswerScriptCollection()
+    script = answer_script_db.get_answer_script(script_id)
+
+    if not script:
+        raise HTTPException(status_code=404, detail="Answer script not found")
+
+    return script
+
+# =========================================
+# NEW: Continuous Learning Endpoints
+# =========================================
+
+@router.post("/fine-tuning/train-ocr")
+async def start_ocr_fine_tuning(
+    epochs: int = 3,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Start fine-tuning the OCR model with accumulated training data
+    """
+    try:
+        fine_tuning_service = FineTuningService()
+
+        # Collect training data
+        training_data = fine_tuning_service.collect_training_data()
+
+        if len(training_data["ocr_data"]) == 0:
+            raise HTTPException(status_code=400, detail="No OCR training data available")
+
+        # Start fine-tuning
+        task_id = fine_tuning_service.fine_tune_ocr_model(training_data["ocr_data"], epochs)
+
+        return {
+            "task_id": task_id,
+            "training_samples": len(training_data["ocr_data"]),
+            "epochs": epochs,
+            "status": "fine-tuning started"
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to start fine-tuning: {str(e)}")
+
+@router.post("/fine-tuning/train-evaluation")
+async def start_evaluation_enhancement(
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Enhance the evaluation model with teacher feedback patterns
+    """
+    try:
+        fine_tuning_service = FineTuningService()
+
+        # Collect training data
+        training_data = fine_tuning_service.collect_training_data()
+
+        if len(training_data["evaluation_data"]) == 0:
+            raise HTTPException(status_code=400, detail="No evaluation training data available")
+
+        # Start enhancement
+        task_id = fine_tuning_service.enhance_evaluation_model(training_data["evaluation_data"])
+
+        return {
+            "task_id": task_id,
+            "training_samples": len(training_data["evaluation_data"]),
+            "status": "evaluation enhancement started"
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to start enhancement: {str(e)}")
+
+@router.get("/fine-tuning/status/{task_id}")
+async def get_fine_tuning_status(
+    task_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Check the status of a fine-tuning task
+    """
+    fine_tuning_service = FineTuningService()
+    status = fine_tuning_service.get_fine_tuning_status(task_id)
+
+    if "error" in status:
+        raise HTTPException(status_code=500, detail=status["error"])
+
+    return status
+
+@router.get("/fine-tuning/history")
+async def get_fine_tuning_history(
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Get history of fine-tuning sessions
+    """
+    fine_tuning_db = FineTuningCollection()
+    history = fine_tuning_db.get_recent_sessions()
+    return {"fine_tuning_sessions": history}
+
+@router.get("/dataset/stats")
+async def get_dataset_statistics(
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Get statistics about the training dataset
+    """
+    dataset_db = DatasetCollection()
+    stats = dataset_db.get_dataset_stats()
+    return {"dataset_statistics": stats}
