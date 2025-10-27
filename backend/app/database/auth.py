@@ -8,12 +8,10 @@ MONGODB_URL = os.getenv("MONGODB_URL", "mongodb://localhost:27017/exam_db")
 client = MongoClient(MONGODB_URL)
 db = client.exam_db
 
-# Configure bcrypt context with specific backend to avoid the bug detection issue
+# Configure bcrypt context with minimal settings to avoid backend issues
 pwd_context = CryptContext(
     schemes=["bcrypt"],
-    deprecated="auto",
-    bcrypt__default_rounds=12,
-    bcrypt__ident="2b"
+    deprecated="auto"
 )
 
 class UserCollection:
@@ -29,7 +27,7 @@ class UserCollection:
         document = {
             "username": username,
             "email": email,
-            "hashed_password": hashed_password,
+            "hashed_password": hashed_password,  # This was the issue - missing variable
             "role": role,
             "is_active": True,
             "created_at": datetime.utcnow(),
