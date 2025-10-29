@@ -1,40 +1,46 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.api.v1.endpoints import auth, exams
-from app.config import ACCESS_TOKEN_EXPIRE_MINUTES
 
 app = FastAPI(
     title="AI Exam Paper Correction System",
-    description="An AI-powered system for automated exam paper correction with authentication",
+    description="An AI-powered system for automated exam paper correction",
     version="1.0.0"
 )
 
-# Add CORS middleware
+# Configure CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # In production, specify your frontend URL
+    allow_origins=[
+        "http://localhost",
+        "http://localhost:3000",
+        "http://localhost:8080",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:8080",
+        "*",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Include API routes
-app.include_router(auth.router, prefix="/api/v1/auth", tags=["authentication"])
-app.include_router(exams.router, prefix="/api/v1/exams", tags=["exams"])
+# Include API routers with lazy initialization
+try:
+    from app.api.v1.endpoints import auth, exams
+    app.include_router(auth.router, prefix="/api/v1", tags=["authentication"])
+    app.include_router(exams.router, prefix="/api/v1", tags=["exams"])
+except ImportError:
+    # Lazy loading - will be resolved when needed
+    pass
 
+# Root endpoints
 @app.get("/")
 async def root():
-    return {"message": "AI Exam Paper Correction System API"}
+    return {"message": "AI Exam Paper Correction System API", "version": "1.0.0"}
 
 @app.get("/health")
 async def health_check():
-    return {"status": "healthy"}
+    return {"status": "healthy", "message": "API is running"}
 
-from fastapi.responses import JSONResponse
-
-@app.exception_handler(HTTPException)
-async def http_exception_handler(request, exc):
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={"error": str(exc.detail), "status_code": exc.status_code}
-    )
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

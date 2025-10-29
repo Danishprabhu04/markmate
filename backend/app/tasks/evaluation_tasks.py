@@ -4,6 +4,8 @@ from app.utils.pdf_processor import PDFProcessor
 from app.dl_models.ocr_model import OCRModel as OCRProcessor
 from app.utils.semantic_evaluator import SemanticEvaluator
 from app.models.mongodb import StudentAnswerCollection, ExamMetadataCollection, ExamPaperCollection, AnswerValidation
+# Import tasks from other modules to make them available to this worker
+from app.tasks.answer_key_processing import process_answer_key, process_answer_script
 import os
 import tempfile
 from typing import Dict, Any
@@ -45,8 +47,8 @@ def process_exam_paper(pdf_path: str, exam_paper_id: str, questions_: Dict[str, 
         # Save exam metadata
         exam_metadata_db.save_exam_metadata(exam_paper_id, {
             "exam_title": f"Exam {exam_paper_id}",
-            "total_questions": len(questions_data),
-            "questions": list(questions_data.values())
+            "total_questions": len(questions_),
+            "questions": list(questions_.values())
         })
         
         # Process each page and extract answer regions
@@ -80,18 +82,18 @@ def process_exam_paper(pdf_path: str, exam_paper_id: str, questions_: Dict[str, 
         
         # Match answers to expected questions
         matched_answers = answer_validation.question_matcher.match_answers_to_questions(
-            all_extracted_answers, questions_data
+            all_extracted_answers, questions_
         )
-        
+
         # Evaluate each matched answer
         total_score = 0
         processed_questions = 0
-        
+
         for question_num, answer_info in matched_answers.items():
             if str(question_num) not in questions_:
                 continue  # Skip if question doesn't exist in expected questions
-            
-            question_data = questions_data[str(question_num)]
+
+            question_data = questions_[str(question_num)]
             
             # Evaluate the answer
             evaluation_result = semantic_evaluator.evaluate_answer(
@@ -129,7 +131,7 @@ def process_exam_paper(pdf_path: str, exam_paper_id: str, questions_: Dict[str, 
         validation_results = answer_validation.validate_answer_sheet(
             exam_paper_id,
             all_extracted_answers,
-            questions_data
+            questions_
         )
         
         # Update exam paper status and total score

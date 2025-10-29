@@ -22,19 +22,79 @@ class PDFProcessor:
     
     def pdf_to_images(self, pdf_path: str) -> List[Image.Image]:
         """
-        Convert PDF to high-resolution images
+        Convert PDF to ultra-high-quality images with enhanced resolution
         """
         try:
+            # Use maximum DPI for perfect text extraction
+            enhanced_dpi = max(600, self.dpi)  # Minimum 600 DPI for quality
+
             images = pdf2image.convert_from_path(
                 pdf_path,
-                dpi=self.dpi,
+                dpi=enhanced_dpi,
                 first_page=1,
-                last_page=self.max_pages
+                last_page=self.max_pages,
+                grayscale=False,  # Keep color for better OCR
+                size=None,        # Use original page size
+                fmt='PNG'         # PNG for better quality than JPEG
             )
-            return images
+
+            logger.info(f"Converted PDF to {len(images)} ultra-high-quality images ({enhanced_dpi} DPI)")
+
+            # Apply quality enhancement to each image
+            enhanced_images = []
+            for img in images:
+                enhanced_img = self._enhance_image_quality(img, enhanced_dpi)
+                enhanced_images.append(enhanced_img)
+
+            return enhanced_images
+
         except Exception as e:
             logger.error(f"Error converting PDF to images: {str(e)}")
             raise
+
+    def _enhance_image_quality(self, image: Image.Image, dpi: int) -> Image.Image:
+        """
+        Enhance image quality for perfect OCR results
+        """
+        try:
+            img_array = np.array(image)
+
+            # Convert to grayscale
+            if len(img_array.shape) == 3:
+                gray = cv2.cvtColor(img_array, cv2.COLOR_RGB2GRAY)
+            else:
+                gray = img_array
+
+            # Ultra-fine contrast enhancement for character clarity
+            clahe = cv2.createCLAHE(clipLimit=1.0, tileGridSize=(5, 5))  # Smaller tiles for finer control
+            enhanced = clahe.apply(gray)
+
+            # Multiple iterations of light enhancement
+            for _ in range(2):
+                enhanced = cv2.GaussianBlur(enhanced, (3, 3), 0)  # Light sharpening preparation
+                enhanced = cv2.filter2D(enhanced, -1, np.array([[-1,-1,-1], [-1,9,-1], [-1,-1,-1]]))  # Sharpen
+
+            # Cleanup noise while preserving character details
+            enhanced = cv2.bilateralFilter(enhanced, d=11, sigmaColor=15, sigmaSpace=15)
+
+            # Optimal binarization for character separation in handwritten/exam text
+            enhanced = cv2.adaptiveThreshold(
+                enhanced, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY,
+                blockSize=11, C=3
+            )
+
+            # Light cleanup of artifacts
+            kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, 1))
+            enhanced = cv2.morphologyEx(enhanced, cv2.MORPH_OPEN, kernel)
+
+            # Convert back to RGB for consistency
+            enhanced_rgb = cv2.cvtColor(enhanced, cv2.COLOR_GRAY2RGB)
+
+            return Image.fromarray(enhanced_rgb)
+
+        except Exception as e:
+            logger.warning(f"Quality enhancement failed, using original: {str(e)}")
+            return image
     
     def deskew_image(self, image: np.ndarray) -> np.ndarray:
         """

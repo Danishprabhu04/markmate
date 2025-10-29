@@ -4,13 +4,8 @@ from jose import JWTError, jwt
 from passlib.context import CryptContext
 from app.config import SECRET_KEY, ALGORITHM, ACCESS_TOKEN_EXPIRE_MINUTES
 
-# Configure bcrypt context with specific backend to avoid the bug detection issue
-pwd_context = CryptContext(
-    schemes=["bcrypt"],
-    deprecated="auto",
-    bcrypt__default_rounds=12,
-    bcrypt__ident="2b"
-)
+# Simple bcrypt context - compatible with any passlib version
+pwd_context = CryptContext(schemes=["bcrypt"])
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     return pwd_context.verify(plain_password, hashed_password)
