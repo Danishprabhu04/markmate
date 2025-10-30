@@ -1,5 +1,5 @@
 import React from 'react';
-import { GraduationCap, Sun, Moon, Eye, EyeOff, BookOpen, Zap } from 'lucide-react';
+import { GraduationCap, Sun, Moon, Eye, EyeOff, BookOpen, Zap, LogIn } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useEvaluationStore } from '@/store/evaluationStore';
 import { Link, useLocation } from 'react-router-dom';
@@ -102,6 +102,16 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
             </div>
 
             <div className="flex items-center space-x-2">
+              <Link to="/login">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-muted-foreground hover:text-foreground border-primary/30 hover:border-primary/60"
+                >
+                  <LogIn className="h-4 w-4 mr-2" />
+                  LOGIN
+                </Button>
+              </Link>
               <Button
                 variant="ghost"
                 size="sm"
