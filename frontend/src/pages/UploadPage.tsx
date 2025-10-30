@@ -8,8 +8,8 @@ import { useToast } from '@/hooks/use-toast';
 import { useEvaluationStore } from '@/store/evaluationStore';
 import { FileUploadCard } from '@/features/FileUploadCard';
 import { useNavigate } from 'react-router-dom';
-import { Question } from '@/types/supabase';
-import { mockExtractPDF, compareTexts, calculateSuggestedMarks } from '@/services/pdfExtraction';
+import { Question, HighlightSegment, StudentAnswer, ResultsResponse } from '@/types/supabase';
+import { apiService } from '@/services/api';
 
 export const UploadPage: React.FC = () => {
   const { toast } = useToast();
@@ -23,6 +23,10 @@ export const UploadPage: React.FC = () => {
     setAnswerKey,
     setQuestions,
     setCurrentSession,
+    setAnswerKeyId,
+    setScriptId,
+    setProcessingStatus,
+    processingStatus,
   } = useEvaluationStore();
 
   const handleFileSelect = async (type: 'student' | 'key', file: File) => {
@@ -72,29 +76,94 @@ export const UploadPage: React.FC = () => {
     }
 
     setIsExtracting(true);
+    setProcessingStatus('uploading_key');
 
     try {
-      const [studentData, keyData] = await Promise.all([
-        mockExtractPDF(studentScript.file),
-        mockExtractPDF(answerKey.file),
-      ]);
+      // Login with demo credentials (in production, handle auth properly)
+      try {
+        await apiService.login({ username: 'demo@example.com', password: 'demo123' });
+      } catch (loginError) {
+        // Try registering first
+        try {
+          await apiService.register({
+            username: 'demo@example.com',
+            email: 'demo@example.com',
+            password: 'demo123',
+            role: 'teacher'
+          });
+        } catch (registerError) {
+          console.warn('Auth failed, proceeding without token', registerError);
+        }
+      }
 
-      const extractedQuestions: Question[] = studentData.map((student, index) => {
-        const key = keyData[index];
-        const { matchPercentage, highlights } = compareTexts(student.text, key.text);
-        const suggestedMarks = calculateSuggestedMarks(matchPercentage, key.maxMarks);
+      // Upload answer key
+      const answerKeyResponse = await apiService.uploadAnswerKey(answerKey.file, 'Demo Answer Key', 'Demo Subject');
+      setAnswerKeyId(answerKeyResponse.answer_key_id);
+      setProcessingStatus('uploading_script');
+
+      // Upload student script using the answer key ID
+      const scriptResponse = await apiService.uploadAnswerScript(
+        studentScript.file,
+        answerKeyResponse.answer_key_id,
+        'demo-student-001',
+        'Demo Student'
+      );
+      setScriptId(scriptResponse.script_id);
+      setProcessingStatus('processing');
+
+      // Process the script
+      await apiService.processAnswerScript(scriptResponse.script_id);
+
+      // Wait a bit and try to get results
+      let results: ResultsResponse | null = null;
+      let attempts = 0;
+      const maxAttempts = 30; // Wait up to 30 seconds
+
+      while (!results && attempts < maxAttempts) {
+        try {
+          results = await apiService.getAnswerScriptResults(scriptResponse.script_id);
+          if (results && results.status === 'completed') {
+            break;
+          }
+          results = null; // Reset if not completed
+        } catch (e) {
+          // Not ready yet
+        }
+        if (!results) {
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          attempts++;
+        }
+      }
+
+      if (!results) {
+        throw new Error('Processing timed out');
+      }
+
+      // Map results to frontend Question format
+      const extractedQuestions: Question[] = results.results.map((answer, index) => {
+        const keyQuestion = results!.answer_key.questions.find(q => q.question_number === answer.question_number);
+
+        // Create simple highlights for the frontend
+        const highlights: HighlightSegment[] = [
+          {
+            text: answer.student_answer,
+            type: 'mismatch', // Simplified, could be enhanced
+            start: 0,
+            end: answer.student_answer.length,
+          }
+        ];
 
         return {
-          id: `q-${index + 1}`,
-          session_id: '',
-          question_number: student.questionNumber,
-          student_answer: student.text,
-          answer_key: key.text,
-          marks_awarded: suggestedMarks,
-          max_marks: key.maxMarks,
-          match_percentage: matchPercentage,
+          id: `q-${answer.question_number}`,
+          session_id: scriptResponse.script_id,
+          question_number: answer.question_number,
+          student_answer: answer.student_answer,
+          answer_key: keyQuestion?.answer || '',
+          marks_awarded: answer.final_score,
+          max_marks: keyQuestion?.max_marks || 0,
+          match_percentage: answer.ai_score * 10, // Adjust scale
           highlights,
-          created_at: new Date().toISOString(),
+          created_at: answer.created_at,
         };
       });
 
@@ -105,7 +174,7 @@ export const UploadPage: React.FC = () => {
       const accuracyScore = extractedQuestions.reduce((sum, q) => sum + q.match_percentage, 0) / extractedQuestions.length;
 
       setCurrentSession({
-        id: 'session-' + Date.now(),
+        id: scriptResponse.script_id,
         user_id: 'demo-user-id',
         student_script_name: studentScript.name,
         answer_key_name: answerKey.name,
@@ -113,22 +182,26 @@ export const UploadPage: React.FC = () => {
         total_marks: totalMarks,
         max_marks: maxMarks,
         accuracy_score: accuracyScore,
-        status: 'evaluating',
+        status: 'completed',
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       });
 
+      setProcessingStatus('completed');
+
       toast({
-        title: 'Extraction complete',
-        description: `Successfully extracted ${extractedQuestions.length} questions.`,
+        title: 'AI Evaluation Complete',
+        description: `Successfully evaluated ${extractedQuestions.length} questions.`,
       });
 
-      // Navigate to extraction page
-      navigate('/extraction');
+      // Navigate to results page
+      navigate('/results');
     } catch (error) {
+      console.error('Processing error:', error);
+      setProcessingStatus('error');
       toast({
-        title: 'Extraction failed',
-        description: 'An error occurred during extraction.',
+        title: 'Processing failed',
+        description: error instanceof Error ? error.message : 'An error occurred during AI processing.',
         variant: 'destructive',
       });
     } finally {

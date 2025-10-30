@@ -42,3 +42,83 @@ export type HighlightSegment = {
   start: number;
   end: number;
 };
+
+// Backend API types
+export type AnswerKeyResponse = {
+  answer_key_id: string;
+  filename: string;
+  status: string;
+  metadata: {
+    title?: string;
+    subject?: string;
+    exam_type?: string;
+    difficulty_level?: string;
+  };
+  questions_extracted: number;
+  questions: AnswerKeyQuestion[];
+};
+
+export type AnswerKeyQuestion = {
+  question_number: number;
+  question_text: string;
+  answer: string;
+  max_marks: number;
+  marks: number;
+};
+
+export type AnswerScriptResponse = {
+  script_id: string;
+  filename: string;
+  answer_key_id: string;
+  student_info: {
+    student_id: string;
+    student_name: string;
+  };
+  status: string;
+};
+
+export type ProcessResponse = {
+  script_id: string;
+  task_id: string;
+  status: string;
+  message: string;
+  pipeline: string;
+};
+
+export type ResultsResponse = {
+  script_id: string;
+  exam_title: string;
+  student_info: {
+    student_id: string;
+    student_name: string;
+  };
+  status: string;
+  answer_key: {
+    questions: AnswerKeyQuestion[];
+    filename: string;
+  };
+  evaluation_summary: any;
+  results: StudentAnswer[];
+  validation_ready: boolean;
+  processed_at: string;
+};
+
+export type StudentAnswer = {
+  question_number: number;
+  student_id: string;
+  student_answer: string;
+  original_text: string;
+  ai_score: number;
+  final_score: number;
+  matches_found: string[];
+  mismatches_found: string[];
+  evaluation_feedback: string;
+  teacher_override?: {
+    score: number;
+    feedback: string;
+    overridden_at: string;
+    overridden_by: string;
+  };
+  created_at: string;
+  updated_at: string;
+};
